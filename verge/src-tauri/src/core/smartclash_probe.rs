@@ -270,6 +270,17 @@ async fn check_latency(client: &Client) -> Result<u64> {
     Ok(started.elapsed().as_millis().max(1) as u64)
 }
 
+async fn check_ai(client: &Client, endpoint: &str) -> Option<bool> {
+    match client.get(endpoint).send().await {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let body = limited_body(response, 65_536).await.ok()?;
+            classify_ai(status, &body)
+        }
+        Err(_) => Some(false),
+    }
+}
+
 pub async fn measure(
     binary: &Path,
     plan: &Plan,
@@ -280,20 +291,16 @@ pub async fn measure(
     let (_core, client) = start(binary, plan, candidate, interface).await?;
     let mut result = Measurement::empty(&candidate.name);
     // 单次丢包不应把可用节点冷却 60 秒；出网检查失败后复检一次。
-    result.latency_ms = Some(match check_latency(&client).await {
+    let latency = match check_latency(&client).await {
         Ok(latency) => latency,
-        Err(first) => check_latency(&client)
-            .await
-            .map_err(|second| second.context(format!("出网复检仍未通过（首次失败：{first:#}）")))?,
-    });
+        Err(_) => match check_latency(&client).await {
+            Ok(latency) => latency,
+            Err(_) => return Ok(result),
+        },
+    };
+    result.latency_ms = Some(latency);
     if mode == Mode::Ai {
-        // 不可判定（限流、非 JSON 响应）保持 None：不能解锁，但也不是「确认被墙」。
-        if let Ok(response) = client.get(AI_TARGET).send().await {
-            let status = response.status().as_u16();
-            if let Ok(body) = limited_body(response, 65_536).await {
-                result.ai_reachable = classify_ai(status, &body);
-            }
-        }
+        result.ai_reachable = check_ai(&client, AI_TARGET).await;
     }
     if mode == Mode::HighSpeed {
         let started = Instant::now();
@@ -318,6 +325,19 @@ pub async fn measure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn lost_ai_transport_is_a_failed_probe() -> Result<()> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            drop(listener.accept().await);
+        });
+        let client = Client::builder().no_proxy().timeout(Duration::from_secs(1)).build()?;
+        assert_eq!(check_ai(&client, &endpoint).await, Some(false));
+        server.await?;
+        Ok(())
+    }
 
     #[test]
     fn ai_requires_structured_response_not_labels_or_generic_http_status() {

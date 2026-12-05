@@ -175,6 +175,28 @@ impl CoreManager {
         Ok(())
     }
 
+    pub(crate) async fn refresh_subscription_config(&self) -> Result<ValidationOutcome> {
+        let write = Config::lock_config_write().await;
+        let _update = self.claim_config_update(&write)?;
+        if handle::Handle::global().is_exiting() {
+            return Ok(ValidationOutcome::Skipped {
+                reason: ValidationSkipReason::Exiting,
+            });
+        }
+        let runtime = Config::runtime().await;
+        let transaction = DraftTransaction::begin(vec![&runtime])?;
+        Config::generate().await?;
+        let applied = runtime.data_arc();
+        if self.current_core_readiness_generation().is_some()
+            && applied.config.is_some()
+            && applied.config == runtime.latest_arc().config
+        {
+            transaction.commit();
+            return Ok(ValidationOutcome::Valid);
+        }
+        self.validate_and_apply(transaction).await
+    }
+
     pub async fn update_config_forced(&self) -> Result<ValidationOutcome> {
         self.update_config_with_force(true).await
     }

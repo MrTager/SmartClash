@@ -11,16 +11,20 @@ import {
   useRecordSelection,
 } from '@/hooks/use-record-selection'
 import { useVerge } from '@/hooks/use-verge'
-import { syncTrayProxySelection } from '@/services/cmds'
+import { recordSelectedNode, syncTrayProxySelection } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { debugLog } from '@/utils/debug'
 
 // 缓存连接清理
-const cleanupConnections = async (previousProxy: string) => {
+const cleanupConnections = async (groupName: string, previousProxy: string) => {
   try {
     const { connections } = await getConnections()
     const cleanupPromises = (connections ?? [])
-      .filter((conn) => conn.chains.includes(previousProxy))
+      .filter(
+        (conn) =>
+          conn.chains.includes(groupName) &&
+          conn.chains.includes(previousProxy),
+      )
       .map((conn) => closeConnection(conn.id))
 
     if (cleanupPromises.length > 0) {
@@ -70,7 +74,8 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
   const executeChange = useCallback(
     async (request: ProxyChangeRequest) => {
       const { groupName, proxyName, previousProxy, fixed } = request
-      const isFixedProxy = fixed === proxyName
+      const smartPin = groupName === 'SMARTCLASH'
+      const isFixedProxy = !smartPin && fixed === proxyName
       if (isFixedProxy) {
         debugLog(`[ProxySelection] 代理取消固定: ${groupName} -> ${proxyName}`)
       } else {
@@ -79,11 +84,12 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
 
       try {
         const result = await mutate(
-          () =>
-            isFixedProxy
-              ? unfixedProxy(groupName)
-              : selectNodeForGroup(groupName, proxyName),
-          { id: `select-proxy-node:${groupName}`, errorNotice: false },
+          async () => {
+            if (smartPin) return recordSelectedNode(groupName, proxyName)
+            if (isFixedProxy) return unfixedProxy(groupName)
+            return selectNodeForGroup(groupName, proxyName)
+          },
+          { id: `select-proxy-node:${groupName}` },
         )
         if (!result.ok) return
         onSuccess?.()
@@ -91,15 +97,20 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
         if (isFixedProxy) {
           await forgetSelection(groupName)
           debugLog(`[ProxySelection] 代理和状态同步完成: ${groupName}`)
-        } else {
+        } else if (!smartPin) {
           await recordSelection(groupName, proxyName)
           debugLog(
             `[ProxySelection] 代理和状态同步完成: ${groupName} -> ${proxyName}`,
           )
         }
 
-        if (enableConnectionCleanup && autoCloseConnection && previousProxy) {
-          void cleanupConnections(previousProxy)
+        if (
+          enableConnectionCleanup &&
+          autoCloseConnection &&
+          previousProxy &&
+          previousProxy !== proxyName
+        ) {
+          void cleanupConnections(groupName, previousProxy)
         }
       } catch (error) {
         console.error(

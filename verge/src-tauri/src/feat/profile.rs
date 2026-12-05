@@ -216,11 +216,11 @@ pub async fn update_profile(uid: &String, option: Option<&PrfOption>, is_mannual
         .latest_arc()
         .get_item(uid)
         .is_ok_and(|item| matches!(item.itype.as_deref(), Some("remote" | "local")));
-    let should_refresh = is_current || is_aggregate || (!profile_persisted && is_mannual_trigger);
+    let should_refresh = (profile_persisted && (is_current || is_aggregate)) || is_mannual_trigger;
 
     if should_refresh {
         logging!(debug, Type::Config, "[订阅更新] 更新内核配置");
-        match CoreManager::global().update_config_with_force(is_mannual_trigger).await {
+        match CoreManager::global().refresh_subscription_config().await {
             Ok(outcome) if outcome.is_valid() => announce(Refresh::Clash),
             Ok(outcome @ (ValidationOutcome::Skipped { .. } | ValidationOutcome::Busy)) if !is_mannual_trigger => {
                 logging!(info, Type::Config, "[订阅更新] 本次配置刷新已跳过: {}", outcome);

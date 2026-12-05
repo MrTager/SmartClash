@@ -33,6 +33,8 @@ use tokio::{fs, task::JoinHandle};
 
 pub(crate) static PROFILE_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+pub(crate) static SELECTION_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 static ACTIVATE_SELECTED_TASK: LazyLock<Mutex<Option<JoinHandle<()>>>> = LazyLock::new(|| Mutex::new(None));
 static ACTIVATE_SELECTED_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -649,6 +651,7 @@ async fn apply_activations(
 ) -> Option<usize> {
     let mut activated_count = 0;
     for (group_name, node) in remaining_activations(activations, completed) {
+        let _selection = SELECTION_WRITE.lock().await;
         if !is_activation_current(generation) {
             return None;
         }
@@ -715,7 +718,9 @@ where
 
 /// Records a backend-made selection so the next core start restores it.
 pub(crate) async fn record_selected_node(group_name: &str, node: &str) -> Result<()> {
-    crate::core::smartclash::manual_selection(group_name, node).await?;
+    if group_name == crate::core::smartclash_plan::GROUP {
+        return crate::core::smartclash::pin_node(node).await;
+    }
     record_smartclash_selection(group_name, node).await
 }
 
@@ -735,26 +740,27 @@ pub(crate) async fn record_smartclash_selection(group_name: &str, node: &str) ->
         };
 
         let mut selected = item.selected.clone().unwrap_or_default();
-        match selected
-            .iter_mut()
-            .find(|entry| entry.name.as_ref() == Some(&group_name))
-        {
-            Some(entry) => {
-                if entry.now.as_ref() == Some(&node) {
-                    return Ok((profiles, false));
-                }
-                entry.now = Some(node);
-            }
-            None => selected.push(PrfSelected {
-                name: Some(group_name),
-                now: Some(node),
-            }),
+        if !set_selected_node(&mut selected, group_name, node) {
+            return Ok((profiles, false));
         }
         item.selected = Some(selected);
         profiles.save_file().await?;
         Ok((profiles, true))
     })
     .await
+}
+
+fn set_selected_node(selected: &mut Vec<PrfSelected>, group: String, node: String) -> bool {
+    let mut matches = selected.iter().filter(|entry| entry.name.as_ref() == Some(&group));
+    if matches.next().and_then(|entry| entry.now.as_ref()) == Some(&node) && matches.next().is_none() {
+        return false;
+    }
+    remove_selected_node(selected, &group);
+    selected.push(PrfSelected {
+        name: Some(group),
+        now: Some(node),
+    });
+    true
 }
 
 fn remove_selected_node(selected: &mut Vec<PrfSelected>, group_name: &str) -> bool {
@@ -1203,6 +1209,18 @@ mod tests {
             name: Some(group.into()),
             now: Some(node.into()),
         }
+    }
+
+    #[test]
+    fn a_new_pin_replaces_every_older_record_before_restoration() {
+        let mut records = vec![
+            selected("SMARTCLASH", "A"),
+            selected("other", "B"),
+            selected("SMARTCLASH", "C"),
+        ];
+        assert!(set_selected_node(&mut records, "SMARTCLASH".into(), "A".into()));
+        assert_eq!(records, vec![selected("other", "B"), selected("SMARTCLASH", "A")]);
+        assert!(!set_selected_node(&mut records, "SMARTCLASH".into(), "A".into()));
     }
 
     #[test]

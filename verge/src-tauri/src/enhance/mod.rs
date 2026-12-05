@@ -974,7 +974,7 @@ pub async fn enhance(
         .and_then(|items| {
             items
                 .iter()
-                .find(|item| item.name.as_deref() == Some(crate::core::smartclash_plan::GROUP))
+                .rfind(|item| item.name.as_deref() == Some(crate::core::smartclash_plan::GROUP))
         })
         .and_then(|item| item.now.as_deref());
     crate::core::smartclash_plan::inject(&mut config, &plan, selected)?;
