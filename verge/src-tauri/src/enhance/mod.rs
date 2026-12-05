@@ -970,14 +970,11 @@ pub async fn enhance(
         .current
         .as_ref()
         .and_then(|uid| profiles.get_item(uid).ok())
-        .and_then(|item| item.selected.as_ref())
-        .and_then(|items| {
-            items
-                .iter()
-                .rfind(|item| item.name.as_deref() == Some(crate::core::smartclash_plan::GROUP))
-        })
+        .map(|item| item.routing_selections(settings.enabled && !settings.automatic))
+        .unwrap_or_default();
+    let active = selected.iter().rfind(|item| item.name.as_deref() == Some(crate::core::smartclash_plan::GROUP))
         .and_then(|item| item.now.as_deref());
-    crate::core::smartclash_plan::inject(&mut config, &plan, selected)?;
+    crate::core::smartclash_plan::inject(&mut config, &plan, active)?;
     if settings.enabled && settings.smart_rules {
         smartclash::rules(&mut config)?;
     }

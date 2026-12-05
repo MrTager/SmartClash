@@ -65,8 +65,28 @@ export const commands = {
     __TAURI_INVOKE<{ [key in string]: JsonValue } | null>('get_runtime_config'),
   getProxyView: () => __TAURI_INVOKE<ProxyViewV1_Serialize>('get_proxy_view'),
   getSmartclashState: () => __TAURI_INVOKE<Snapshot>('get_smartclash_state'),
-  patchSmartclashSettings: (settings: Settings) =>
-    __TAURI_INVOKE<Snapshot>('patch_smartclash_settings', { settings }),
+  patchSmartclashSettings: (
+    settings: Settings,
+    expected: {
+      enabled: boolean
+      mode: Mode
+      automatic: boolean
+      preferNonHongKong: boolean
+      chainEnabled: boolean
+      entryNodes: string[]
+      exitNodes: string[]
+      globeAnimation: boolean
+      sourceProfiles?: string[]
+      smartRules?: boolean
+      exploreMultihop?: boolean
+    } | null,
+    policy: boolean | null,
+  ) =>
+    __TAURI_INVOKE<Snapshot>('patch_smartclash_settings', {
+      settings,
+      expected,
+      policy,
+    }),
   optimizeSmartclash: () => __TAURI_INVOKE<Snapshot>('optimize_smartclash'),
   getSmartclashMap: () => __TAURI_INVOKE<MapSnapshot>('get_smartclash_map'),
   getSmartclashSubscription: () =>
@@ -703,6 +723,7 @@ export type PrfItem_Deserialize = {
   desc?: string | null
   url?: string | null
   selected?: PrfSelected[] | null
+  smartclash_pin?: string | null
   extra?: PrfExtra | null
   updated?: number | null
   option?: PrfOption_Deserialize | null
@@ -718,6 +739,7 @@ export type PrfItem_Serialize = {
   desc?: string | null
   url?: string | null
   selected?: PrfSelected[] | null
+  smartclash_pin?: string | null
   extra?: PrfExtra | null
   updated: number | null
   option?: PrfOption_Serialize | null
@@ -1044,6 +1066,7 @@ export type Snapshot = {
   chain: string[]
   status: string
   busy: boolean
+  manual: boolean
   measurements: Measurement[]
   error: string | null
 }

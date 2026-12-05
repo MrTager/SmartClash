@@ -721,10 +721,10 @@ pub(crate) async fn record_selected_node(group_name: &str, node: &str) -> Result
     if group_name == crate::core::smartclash_plan::GROUP {
         return crate::core::smartclash::pin_node(node).await;
     }
-    record_smartclash_selection(group_name, node).await
+    record_smartclash_selection(group_name, node, false).await
 }
 
-pub(crate) async fn record_smartclash_selection(group_name: &str, node: &str) -> Result<()> {
+pub(crate) async fn record_smartclash_selection(group_name: &str, node: &str, manual: bool) -> Result<()> {
     let group_name = String::from(group_name);
     let node = String::from(node);
     persist_selected_update(true, move |mut profiles| async move {
@@ -740,7 +740,11 @@ pub(crate) async fn record_smartclash_selection(group_name: &str, node: &str) ->
         };
 
         let mut selected = item.selected.clone().unwrap_or_default();
-        if !set_selected_node(&mut selected, group_name, node) {
+        let pin_changed = manual && item.smartclash_pin.as_deref() != Some(node.as_str());
+        if pin_changed {
+            item.smartclash_pin = Some(node.to_string());
+        }
+        if !set_selected_node(&mut selected, group_name, node) && !pin_changed {
             return Ok((profiles, false));
         }
         item.selected = Some(selected);
@@ -748,6 +752,20 @@ pub(crate) async fn record_smartclash_selection(group_name: &str, node: &str) ->
         Ok((profiles, true))
     })
     .await
+}
+
+impl PrfItem {
+    pub(crate) fn routing_selections(&self, manual: bool) -> Vec<PrfSelected> {
+        let mut selected = self.selected.clone().unwrap_or_default();
+        if manual && let Some(node) = &self.smartclash_pin {
+            set_selected_node(
+                &mut selected,
+                crate::core::smartclash_plan::GROUP.into(),
+                node.as_str().into(),
+            );
+        }
+        selected
+    }
 }
 
 fn set_selected_node(selected: &mut Vec<PrfSelected>, group: String, node: String) -> bool {
@@ -1045,12 +1063,10 @@ fn activate_selected_nodes_with(repair: SelectionRepair) -> tokio::sync::oneshot
             // A draft may be a profile switch that has not passed validation yet.
             let profiles = Config::profiles().await.data_arc();
             let current = profiles.current.clone().context("no current profile running")?;
-            let selected = profiles
-                .get_item(&current)
-                .context("failed to get current profile")?
-                .selected
-                .clone()
-                .unwrap_or_default();
+            let manual = crate::config::smartclash::load()
+                .await
+                .is_ok_and(|settings| settings.enabled && !settings.automatic);
+            let selected = profiles.get_item(&current)?.routing_selections(manual);
 
             if selected.is_empty() {
                 if is_activation_current(generation) {
@@ -1209,6 +1225,21 @@ mod tests {
             name: Some(group.into()),
             now: Some(node.into()),
         }
+    }
+
+    #[test]
+    fn profile_reload_uses_the_manual_pin_only_in_manual_mode() {
+        let mut profile = PrfItem {
+            selected: Some(vec![selected("SMARTCLASH", "automatic winner")]),
+            ..PrfItem::default()
+        };
+        assert_eq!(profile.routing_selections(true), profile.routing_selections(false));
+        profile.smartclash_pin = Some("pinned".into());
+        assert_eq!(profile.routing_selections(true), vec![selected("SMARTCLASH", "pinned")]);
+        assert_eq!(
+            profile.routing_selections(false),
+            vec![selected("SMARTCLASH", "automatic winner")]
+        );
     }
 
     #[test]

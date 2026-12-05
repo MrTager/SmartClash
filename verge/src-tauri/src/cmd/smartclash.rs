@@ -11,8 +11,12 @@ pub async fn get_smartclash_state() -> Snapshot {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn patch_smartclash_settings(settings: Settings) -> Snapshot {
-    smartclash::patch(settings).await
+pub async fn patch_smartclash_settings(
+    settings: Settings,
+    expected: Option<Settings>,
+    policy: Option<bool>,
+) -> Snapshot {
+    smartclash::patch(settings, expected, policy.unwrap_or(false)).await
 }
 
 #[tauri::command]

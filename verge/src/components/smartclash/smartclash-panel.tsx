@@ -1,5 +1,7 @@
 import {
-  Alert,
+  Accordion,
+  AccordionSummary,
+  AccordionDetails,
   Autocomplete,
   Box,
   Button,
@@ -18,7 +20,6 @@ import { useState } from 'react'
 
 import { useProfiles } from '@/hooks/use-profiles'
 import { useSmartClash } from '@/hooks/use-smartclash'
-import { useProxiesData } from '@/providers/app-data-context'
 import {
   getSmartClashMap,
   getSmartClashNodes,
@@ -74,10 +75,11 @@ const selectAllPaper =
 // the dropdown is narrow or the toolbar is not visible.
 const SELECT_ALL_NODES = '__smartclash_select_all_nodes__'
 
-export function SmartClashPanel() {
-  const { data, error, patch, optimize } = useSmartClash()
+export function SmartClashPanel({ automatic }: { automatic: boolean }) {
+  const { data, patch, optimize } = useSmartClash()
   const { profiles } = useProfiles()
-  const { proxyView } = useProxiesData()
+  const [mapOpen, setMapOpen] = useState(false)
+  const [advanced, setAdvanced] = useState(false)
   const sourceOptions = (profiles?.items ?? []).filter(
     (item) => item.uid && (item.type === 'remote' || item.type === 'local'),
   )
@@ -85,11 +87,13 @@ export function SmartClashPanel() {
   const [pending, setPending] = useState(false)
   const { data: map } = useQuery({
     queryKey: ['smartclash-map'],
+    enabled: mapOpen,
     queryFn: getSmartClashMap,
     refetchInterval: 5000,
   })
   const { data: nodes = [] } = useQuery({
     queryKey: ['smartclash-nodes'],
+    enabled: advanced,
     queryFn: getSmartClashNodes,
     staleTime: 5000,
     refetchInterval: 5000,
@@ -106,143 +110,26 @@ export function SmartClashPanel() {
     }
   }
   const run = async () => {
+    if (pending) return
+    setPending(true)
     try {
       await optimize()
     } catch {
       /* The mutation service owns error notices. */
+    } finally {
+      setPending(false)
     }
   }
-  const smartGroup = proxyView?.groups.find(
-    (group) => group.name === 'SMARTCLASH',
-  )
-  const aggregateGroup = proxyView?.groups.find(
-    (group) => group.name === 'ALL-SUBSCRIPTIONS',
-  )
-  const smartNow = smartGroup?.now ?? data?.selected ?? null
-  const rulesActive =
-    (data?.settings.enabled ?? false) && (data?.settings.smartRules ?? false)
-  // 「自动维护」开关是长期偏好；手动选择节点只在本会话暂停自动切换，
-  // 两者并存属于正常状态，需要显式展示，避免误以为开关失效或互相冲突。
-  const autoPaused =
-    (data?.settings.enabled ?? false) &&
-    (data?.settings.automatic ?? false) &&
-    data?.status === 'manual'
-  const effectiveRoute = !data?.settings.enabled
-    ? '智能选路未启用，流量按订阅原有规则分流。'
-    : rulesActive
-      ? `规则（国内直连，其余走智能）→ SMARTCLASH → ${smartNow ?? '检测中…'}`
-      : '按订阅原有规则分流；仅当业务组手动选择 SMARTCLASH 时走智能链路。'
-  const idlePicked = aggregateGroup?.now
-  const idleHint =
-    rulesActive &&
-    idlePicked &&
-    idlePicked !== 'SMARTCLASH' &&
-    idlePicked !== smartNow
-      ? `聚合组 ALL-SUBSCRIPTIONS 当前手动选中「${idlePicked}」，它不在任何规则的路径上，不承载流量。要让它跟随智能链路，请在「代理」页 ALL-SUBSCRIPTIONS 组里选择 SMARTCLASH。`
-      : null
   return (
-    <Paper
-      variant="outlined"
-      sx={{
-        mb: 2,
-        p: { xs: 1.5, md: 2.5 },
-        borderRadius: 3,
-        overflow: 'hidden',
-      }}
-    >
-      <Stack
-        direction="row"
-        sx={{
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 1,
-          mb: 2,
-        }}
-      >
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 750 }}>
-            SmartClash
+    <Paper variant="outlined" sx={{ p: 2.5 }}>
+      {automatic && (
+        <Stack spacing={1.5}>
+          <Typography variant="h6">自动检测</Typography>
+          <Typography variant="body2" role="status">
+            {data ? (statuses[data.status] ?? data.status) : '正在读取'}
           </Typography>
-          <Typography variant="body2" color="text.secondary">
-            智能线路 · 全球连接
-          </Typography>
-        </Box>
-        <Chip
-          size="small"
-          label={
-            data ? (statuses[data.status] ?? data.status) : '正在读取线路状态'
-          }
-          color={data?.status === 'ready' ? 'success' : 'default'}
-          variant="outlined"
-        />
-      </Stack>
-      {(error || data?.error) && (
-        <Alert severity="warning" sx={{ mb: 2 }}>
-          {data?.error ?? String(error)}
-        </Alert>
-      )}
-      <Box
-        sx={{
-          display: 'grid',
-          gridTemplateColumns: {
-            xs: '1fr',
-            md: 'minmax(0, 1.4fr) minmax(245px, 1fr)',
-          },
-          gap: 2,
-        }}
-      >
-        <Box sx={{ minWidth: 0 }}>
-          <NetworkGlobe
-            map={map ?? emptyMap}
-            animated={data?.settings.globeAnimation ?? true}
-            focused={focused}
-          />
-          <Stack direction="row" spacing={1} sx={{ mt: 1, flexWrap: 'wrap' }}>
-            <Chip size="small" label={`已定位节点 ${map?.nodes.length ?? 0}`} />
-            <Chip size="small" label={`请求连线 ${map?.routes.length ?? 0}`} />
-            <Chip size="small" label={`未定位 ${map?.unmapped ?? 0}`} />
-          </Stack>
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ display: 'block', mt: 1 }}
-          >
-            青色为节点，橙色为请求目标。拖动旋转，滚轮缩放，双击复位。位置为公网
-            IP 估算，连线不代表物理路由。
-          </Typography>
-        </Box>
-        <Stack spacing={1.5} sx={{ minWidth: 0 }}>
-          <Box
-            sx={{
-              p: 1.25,
-              borderRadius: 2,
-              bgcolor: rulesActive ? 'success.main' : 'action.hover',
-              color: rulesActive ? 'success.contrastText' : 'text.primary',
-            }}
-          >
-            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-              <Box
-                component="span"
-                sx={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: '50%',
-                  bgcolor: rulesActive ? 'success.light' : 'text.disabled',
-                }}
-              />
-              <Typography sx={{ fontWeight: 700 }}>生效链路</Typography>
-            </Stack>
-            <Typography variant="body2" sx={{ mt: 0.5 }}>
-              {effectiveRoute}
-            </Typography>
-            {idleHint && (
-              <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
-                {idleHint}
-              </Typography>
-            )}
-          </Box>
           <ToggleButtonGroup
+            aria-label="检测目标"
             exclusive
             size="small"
             fullWidth
@@ -263,15 +150,6 @@ export function SmartClashPanel() {
                 ? '验证 HTTPS 出网及 OpenAI API 可达性；仅在连续确认连不通 OpenAI 时自动换线，定时刷新只更新测量。不代表网页登录或账号权限。'
                 : '仅在连续确认当前线路无法出网时自动换线，定时刷新只更新测量，不因延迟变化跳转。'}
           </Typography>
-          {autoPaused && (
-            <Typography
-              variant="caption"
-              color="warning.main"
-              sx={{ display: 'block', mt: -0.5 }}
-            >
-              自动切换当前因手动选择而暂停（开关表示长期偏好）；点「恢复自动选路」立即继续。
-            </Typography>
-          )}
           <FormControlLabel
             control={
               <Switch
@@ -285,231 +163,268 @@ export function SmartClashPanel() {
             }
             label="优先非中国香港出口"
           />
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                checked={data?.settings.globeAnimation ?? true}
-                disabled={!data || pending}
-                onChange={(_, globeAnimation) => {
-                  void save({ globeAnimation })
-                }}
-              />
-            }
-            label="地球动画"
-          />
-          <Typography variant="caption" color="text.secondary">
-            规则只把流量交给它匹配到的组：启用国内直连规则后，非国内流量统一走
-            SMARTCLASH
-            组（即上方生效链路）。其它组的节点选择不影响流量，除非某条规则引用了该组。
-          </Typography>
           <Button
-            variant="contained"
-            disabled={!data?.settings.enabled || data.busy || pending}
-            onClick={() => {
-              void run()
-            }}
+            variant="outlined"
+            sx={{ alignSelf: 'flex-start' }}
+            disabled={!data || pending}
+            onClick={() => void run()}
           >
-            {data?.busy
-              ? '正在验证线路…'
-              : data?.status === 'manual'
-                ? '恢复自动选路'
-                : '按此模式重新选路'}
+            立即测速并选择最佳节点
           </Button>
-          {data?.status === 'manual' && (
-            <Typography variant="caption" color="text.secondary">
-              当前保留手动选择的节点，已暂停自动切换；点上方按钮立即恢复自动，或重启应用后自动恢复。
-            </Typography>
-          )}
-        </Stack>
-      </Box>
-      {data && (
-        <Stack spacing={1.5} sx={{ mt: 2 }}>
-          <Typography sx={{ fontWeight: 650 }}>订阅聚合与分流</Typography>
-          <Autocomplete
-            multiple
-            options={sourceOptions.flatMap((item) =>
-              item.uid ? [item.uid] : [],
-            )}
-            value={sourceOptions.flatMap((item) =>
-              item.uid ? [item.uid] : [],
-            )}
-            getOptionLabel={(uid) =>
-              sourceOptions.find((item) => item.uid === uid)?.name ?? uid
-            }
-            readOnly
-            renderInput={(params) => (
-              <TextField
-                {...params}
-                label="全部订阅来源（自动聚合）"
-                helperText="所有远程和本地订阅自动纳入 ALL-SUBSCRIPTIONS；新增、更新后重载。当前订阅仅决定基础规则，订阅管理保持不变。"
-                size="small"
-              />
-            )}
-          />
-          <Stack direction="row" spacing={1}>
-            <Button
-              size="small"
-              disabled={!data.settings.enabled}
-              onClick={() => {
-                void mutate(copySmartClashSubscription, {
-                  id: 'smartclash-export',
-                }).catch(() => {})
-              }}
-            >
-              复制本机订阅链接
-            </Button>
-            <Button
-              size="small"
-              disabled={!data.settings.enabled}
-              onClick={() => {
-                void mutate(saveSmartClashSubscription, {
-                  id: 'smartclash-export',
-                }).catch(() => {})
-              }}
-            >
-              导出 YAML
-            </Button>
-          </Stack>
           <Typography variant="caption" color="text.secondary">
-            聚合链接仅在本机且应用运行时可用。链接与导出文件包含节点访问凭据，请妥善保存。
+            此操作可能立即更换节点。
           </Typography>
-          <Typography sx={{ fontWeight: 650 }}>显式多跳链路</Typography>
-          <FormControlLabel
-            control={
-              <Switch
-                checked={data.settings.exploreMultihop ?? false}
-                disabled={pending || data.settings.chainEnabled}
-                onChange={(_, exploreMultihop) => {
-                  void save({ exploreMultihop })
-                }}
-              />
-            }
-            label="自动探索双跳候选（最多 48 条）"
-          />
-          <Box
-            sx={{
-              display: 'grid',
-              gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
-              gap: 1.5,
-            }}
-          >
-            <Autocomplete
-              multiple
-              disableCloseOnSelect
-              options={[SELECT_ALL_NODES, ...nodes]}
-              value={data.settings.entryNodes}
-              disabled={pending}
-              getOptionLabel={(node) =>
-                node === SELECT_ALL_NODES ? '全选' : node
-              }
-              renderOption={(props, node) => (
-                <li {...props} key={node}>
-                  {node === SELECT_ALL_NODES ? '全选' : node}
-                </li>
-              )}
-              onChange={(_, entryNodes) => {
-                void save({
-                  entryNodes: entryNodes.includes(SELECT_ALL_NODES)
-                    ? [...nodes]
-                    : entryNodes,
-                })
-              }}
-              slotProps={{
-                paper: selectAllPaper(
-                  data.settings.entryNodes.length >= nodes.length &&
-                    nodes.length > 0,
-                  () =>
-                    void save({
-                      entryNodes:
-                        data.settings.entryNodes.length >= nodes.length
-                          ? []
-                          : [...nodes],
-                    }),
-                ),
-              }}
-              renderInput={(params) => (
-                <TextField {...params} label="入口节点" size="small" />
-              )}
-            />
-            <Autocomplete
-              multiple
-              disableCloseOnSelect
-              options={[SELECT_ALL_NODES, ...nodes]}
-              value={data.settings.exitNodes}
-              disabled={pending}
-              getOptionLabel={(node) =>
-                node === SELECT_ALL_NODES ? '全选' : node
-              }
-              renderOption={(props, node) => (
-                <li {...props} key={node}>
-                  {node === SELECT_ALL_NODES ? '全选' : node}
-                </li>
-              )}
-              onChange={(_, exitNodes) => {
-                void save({
-                  exitNodes: exitNodes.includes(SELECT_ALL_NODES)
-                    ? [...nodes]
-                    : exitNodes,
-                })
-              }}
-              slotProps={{
-                paper: selectAllPaper(
-                  data.settings.exitNodes.length >= nodes.length &&
-                    nodes.length > 0,
-                  () =>
-                    void save({
-                      exitNodes:
-                        data.settings.exitNodes.length >= nodes.length
-                          ? []
-                          : [...nodes],
-                    }),
-                ),
-              }}
-              renderInput={(params) => (
-                <TextField {...params} label="出口节点" size="small" />
-              )}
-            />
-          </Box>
-          <FormControlLabel
-            control={
-              <Switch
-                checked={data.settings.chainEnabled}
-                disabled={
-                  pending ||
-                  (!data.settings.chainEnabled &&
-                    (!data.settings.entryNodes.length ||
-                      !data.settings.exitNodes.length))
-                }
-                onChange={(_, chainEnabled) => {
-                  void save({ chainEnabled })
-                }}
-              />
-            }
-            label="组合入口与出口"
-          />
         </Stack>
       )}
-      {!!map?.routes.length && (
-        <Box sx={{ mt: 2 }}>
-          <Typography sx={{ fontWeight: 650, mb: 1 }}>实时请求</Typography>
-          <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
-            {map.routes.slice(0, 12).map((route) => (
-              <Chip
-                key={route.id}
-                size="small"
-                variant={focused === route.id ? 'filled' : 'outlined'}
-                onClick={() =>
-                  setFocused(focused === route.id ? null : route.id)
+      <Accordion expanded={advanced} onChange={(_, open) => setAdvanced(open)}>
+        <AccordionSummary>订阅与多跳设置</AccordionSummary>
+        <AccordionDetails>
+          {data && (
+            <Stack spacing={1.5} sx={{ mt: 2 }}>
+              <Typography sx={{ fontWeight: 650 }}>订阅聚合与分流</Typography>
+              <Autocomplete
+                multiple
+                options={sourceOptions.flatMap((item) =>
+                  item.uid ? [item.uid] : [],
+                )}
+                value={sourceOptions.flatMap((item) =>
+                  item.uid ? [item.uid] : [],
+                )}
+                getOptionLabel={(uid) =>
+                  sourceOptions.find((item) => item.uid === uid)?.name ?? uid
                 }
-                label={route.host || route.locations.at(-1)?.ip || route.id}
-                title={route.chain.join(' → ')}
+                readOnly
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    label="全部订阅来源（自动聚合）"
+                    helperText="所有远程和本地订阅自动纳入 ALL-SUBSCRIPTIONS；新增、更新后重载。当前订阅仅决定基础规则，订阅管理保持不变。"
+                    size="small"
+                  />
+                )}
               />
-            ))}
-          </Stack>
-        </Box>
-      )}
-      {!!data?.measurements.length && (
+              <Stack direction="row" spacing={1}>
+                <Button
+                  size="small"
+                  disabled={!data.settings.enabled}
+                  onClick={() => {
+                    void mutate(copySmartClashSubscription, {
+                      id: 'smartclash-export',
+                    }).catch(() => {})
+                  }}
+                >
+                  复制本机订阅链接
+                </Button>
+                <Button
+                  size="small"
+                  disabled={!data.settings.enabled}
+                  onClick={() => {
+                    void mutate(saveSmartClashSubscription, {
+                      id: 'smartclash-export',
+                    }).catch(() => {})
+                  }}
+                >
+                  导出 YAML
+                </Button>
+              </Stack>
+              <Typography variant="caption" color="text.secondary">
+                聚合链接仅在本机且应用运行时可用。链接与导出文件包含节点访问凭据，请妥善保存。
+              </Typography>
+              <Typography sx={{ fontWeight: 650 }}>显式多跳链路</Typography>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={data.settings.exploreMultihop ?? false}
+                    disabled={pending || data.settings.chainEnabled}
+                    onChange={(_, exploreMultihop) => {
+                      void save({ exploreMultihop })
+                    }}
+                  />
+                }
+                label="自动探索双跳候选（最多 48 条）"
+              />
+              <Box
+                sx={{
+                  display: 'grid',
+                  gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
+                  gap: 1.5,
+                }}
+              >
+                <Autocomplete
+                  multiple
+                  disableCloseOnSelect
+                  options={[SELECT_ALL_NODES, ...nodes]}
+                  value={data.settings.entryNodes}
+                  disabled={pending}
+                  getOptionLabel={(node) =>
+                    node === SELECT_ALL_NODES ? '全选' : node
+                  }
+                  renderOption={(props, node) => (
+                    <li {...props} key={node}>
+                      {node === SELECT_ALL_NODES ? '全选' : node}
+                    </li>
+                  )}
+                  onChange={(_, entryNodes) => {
+                    void save({
+                      entryNodes: entryNodes.includes(SELECT_ALL_NODES)
+                        ? [...nodes]
+                        : entryNodes,
+                    })
+                  }}
+                  slotProps={{
+                    paper: selectAllPaper(
+                      data.settings.entryNodes.length >= nodes.length &&
+                        nodes.length > 0,
+                      () =>
+                        void save({
+                          entryNodes:
+                            data.settings.entryNodes.length >= nodes.length
+                              ? []
+                              : [...nodes],
+                        }),
+                    ),
+                  }}
+                  renderInput={(params) => (
+                    <TextField {...params} label="入口节点" size="small" />
+                  )}
+                />
+                <Autocomplete
+                  multiple
+                  disableCloseOnSelect
+                  options={[SELECT_ALL_NODES, ...nodes]}
+                  value={data.settings.exitNodes}
+                  disabled={pending}
+                  getOptionLabel={(node) =>
+                    node === SELECT_ALL_NODES ? '全选' : node
+                  }
+                  renderOption={(props, node) => (
+                    <li {...props} key={node}>
+                      {node === SELECT_ALL_NODES ? '全选' : node}
+                    </li>
+                  )}
+                  onChange={(_, exitNodes) => {
+                    void save({
+                      exitNodes: exitNodes.includes(SELECT_ALL_NODES)
+                        ? [...nodes]
+                        : exitNodes,
+                    })
+                  }}
+                  slotProps={{
+                    paper: selectAllPaper(
+                      data.settings.exitNodes.length >= nodes.length &&
+                        nodes.length > 0,
+                      () =>
+                        void save({
+                          exitNodes:
+                            data.settings.exitNodes.length >= nodes.length
+                              ? []
+                              : [...nodes],
+                        }),
+                    ),
+                  }}
+                  renderInput={(params) => (
+                    <TextField {...params} label="出口节点" size="small" />
+                  )}
+                />
+              </Box>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={data.settings.chainEnabled}
+                    disabled={
+                      pending ||
+                      (!data.settings.chainEnabled &&
+                        (!data.settings.entryNodes.length ||
+                          !data.settings.exitNodes.length))
+                    }
+                    onChange={(_, chainEnabled) => {
+                      void save({ chainEnabled })
+                    }}
+                  />
+                }
+                label="组合入口与出口"
+              />
+            </Stack>
+          )}
+        </AccordionDetails>
+      </Accordion>
+      <Accordion expanded={mapOpen} onChange={(_, open) => setMapOpen(open)}>
+        <AccordionSummary>连接地图</AccordionSummary>
+        <AccordionDetails>
+          {mapOpen && (
+            <>
+              <NetworkGlobe
+                map={map ?? emptyMap}
+                animated={data?.settings.globeAnimation ?? true}
+                focused={focused}
+              />
+              <Stack
+                direction="row"
+                spacing={1}
+                sx={{ mt: 1, flexWrap: 'wrap' }}
+              >
+                <Chip
+                  size="small"
+                  label={`已定位节点 ${map?.nodes.length ?? 0}`}
+                />
+                <Chip
+                  size="small"
+                  label={`请求连线 ${map?.routes.length ?? 0}`}
+                />
+                <Chip size="small" label={`未定位 ${map?.unmapped ?? 0}`} />
+              </Stack>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: 'block', mt: 1 }}
+              >
+                青色为节点，橙色为请求目标。拖动旋转，滚轮缩放，双击复位。位置为公网
+                IP 估算，连线不代表物理路由。
+              </Typography>
+              <FormControlLabel
+                control={
+                  <Switch
+                    size="small"
+                    checked={data?.settings.globeAnimation ?? true}
+                    disabled={!data || pending}
+                    onChange={(_, globeAnimation) => {
+                      void save({ globeAnimation })
+                    }}
+                  />
+                }
+                label="地球动画"
+              />
+              {!!map?.routes.length && (
+                <Box sx={{ mt: 2 }}>
+                  <Typography sx={{ fontWeight: 650, mb: 1 }}>
+                    实时请求
+                  </Typography>
+                  <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
+                    {map.routes.slice(0, 12).map((route) => (
+                      <Chip
+                        key={route.id}
+                        size="small"
+                        variant={focused === route.id ? 'filled' : 'outlined'}
+                        onClick={() =>
+                          setFocused(focused === route.id ? null : route.id)
+                        }
+                        label={
+                          route.host || route.locations.at(-1)?.ip || route.id
+                        }
+                        title={route.chain.join(' → ')}
+                      />
+                    ))}
+                  </Stack>
+                </Box>
+              )}
+              <Typography variant="caption">
+                地理定位通过 ipwho.is 查询公网 IP。
+              </Typography>
+            </>
+          )}
+        </AccordionDetails>
+      </Accordion>
+      {automatic && !!data?.measurements.length && (
         <Box sx={{ mt: 2, maxHeight: 180, overflow: 'auto' }}>
           {data.measurements.map((sample) => (
             <Stack
@@ -535,15 +450,6 @@ export function SmartClashPanel() {
           ))}
         </Box>
       )}
-      <Typography
-        variant="caption"
-        color="text.secondary"
-        sx={{ display: 'block', mt: 2 }}
-      >
-        地理定位通过 ipwho.is 查询公网
-        IP，不发送节点凭据或请求域名；结果在内存缓存 24 小时。仅有 provider
-        的配置可手动使用 SMARTCLASH，自动优化目前需要内联节点。
-      </Typography>
     </Paper>
   )
 }

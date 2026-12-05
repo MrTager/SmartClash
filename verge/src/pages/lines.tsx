@@ -1,70 +1,133 @@
-import { Alert, Box, Button, Chip, Stack, Tab, Tabs, Typography } from '@mui/material'
+import {
+  Alert,
+  Autocomplete,
+  Button,
+  Paper,
+  Stack,
+  TextField,
+  ToggleButton,
+  ToggleButtonGroup,
+  Typography,
+} from '@mui/material'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
-
 import { BasePage } from '@/components/base'
-import { CurrentProxyCard } from '@/components/home/current-proxy-card'
-import { routePolicy } from '@/components/smartclash/route-policy'
+import { routePolicy, routeDisplay } from '@/components/smartclash/route-policy'
 import { SmartClashPanel } from '@/components/smartclash/smartclash-panel'
 import { useSmartClash } from '@/hooks/use-smartclash'
-import { useProxiesData } from '@/providers/app-data-context'
-import { showNotice } from '@/services/notice-service'
+import { useProxySelection } from '@/hooks/use-proxy-selection'
+import {
+  useAppRefreshers,
+  useClashConfigData,
+  useProxiesData,
+} from '@/providers/app-data-context'
 
 const LinesPage = () => {
   const navigate = useNavigate()
-  const { data, patch } = useSmartClash()
+  const { data, error, patch } = useSmartClash()
   const { proxyView } = useProxiesData()
+  const { clashConfig } = useClashConfigData()
+  const { refreshProxy } = useAppRefreshers()
+  const { changeProxy } = useProxySelection({
+    onSuccess: () => void refreshProxy(),
+  })
   const [pending, setPending] = useState(false)
-  const automatic = !!data?.settings.enabled && !!data.settings.automatic && data.status !== 'manual'
   const carrier = proxyView?.groups.find((group) => group.name === 'SMARTCLASH')
-  const unified = !!data?.settings.enabled && !!data.settings.smartRules
-
-  const selectPolicy = async (value: boolean) => {
-    if (!data || pending) return
+  const route = routeDisplay(
+    data,
+    clashConfig?.mode,
+    carrier?.now,
+    proxyView?.global?.now,
+    proxyView?.groups,
+  )
+  const available = [
+    ...new Set(
+      carrier?.members
+        .filter((m) => m.kind !== 'unresolved')
+        .map((m) => m.name),
+    ),
+  ]
+  const selectPolicy = async (policy: 'manual' | 'auto' | null) => {
+    if (!policy || !data || pending) return
     setPending(true)
     try {
-      const result = await patch(routePolicy(data.settings, value))
-      if (result.ok && result.value.error) showNotice.error(result.value.error)
-      if (result.ok && !result.value.error && value && data.status === 'manual') {
-        const { optimizeSmartClash } = await import('@/services/cmds')
-        const { mutate } = await import('@/services/mutate')
-        const resumed = await mutate(optimizeSmartClash, { id: 'smartclash-optimize', revalidate: [['smartclash']] })
-        if (resumed.ok && resumed.value.error) showNotice.error(resumed.value.error)
-      }
+      await patch(routePolicy(data.settings, policy === 'auto'), true)
     } catch {
-      // The mutation service reports command failures.
+      /* The mutation service displays errors. */
     } finally {
       setPending(false)
     }
   }
-
   return (
     <BasePage title="线路" contentStyle={{ padding: 16 }}>
       <Stack spacing={2}>
-        <Box sx={{ p: 2.5, borderRadius: 3, bgcolor: 'action.hover' }}>
-          <Typography variant="overline">当前生效线路</Typography>
-          <Typography variant="h5" sx={{ overflowWrap: 'anywhere' }}>
-            {unified ? (carrier?.now ?? '等待内核加载线路') : '按现有订阅规则分流'}
-          </Typography>
-          <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
-            <Chip size="small" label={automatic ? '自动选择' : '手动固定 / 订阅策略'} />
-            <Chip size="small" variant="outlined" label="切换选路不改变系统代理或 TUN" />
+        <Paper variant="outlined" sx={{ p: 2.5 }}>
+          <Stack spacing={1.5}>
+            <Typography variant="overline">{route.label}</Typography>
+            <Typography variant="h5" sx={{ overflowWrap: 'anywhere' }}>
+              {route.name}
+            </Typography>
+            {!route.paused && (
+              <>
+                <ToggleButtonGroup
+                  exclusive
+                  size="small"
+                  aria-label="选路方式"
+                  value={route.policy}
+                  disabled={!data || pending}
+                  onChange={(_, policy) => void selectPolicy(policy)}
+                >
+                  <ToggleButton value="manual">手动固定</ToggleButton>
+                  <ToggleButton value="auto">自动故障切换</ToggleButton>
+                </ToggleButtonGroup>
+                <Typography variant="body2" color="text.secondary">
+                  {route.policy === 'auto'
+                    ? '保持当前节点。连续确认故障且有可用备用节点时，才自动切换。'
+                    : route.policy === 'manual'
+                      ? data?.settings.automatic
+                        ? '外部选线已暂停本次自动切换。选择节点可保存为手动固定。'
+                        : '手动固定会保留到下次启动。可输入节点名称搜索。'
+                      : '选择一种方式以启用统一线路和国内直连规则。'}
+                </Typography>
+              </>
+            )}
+            {route.policy === 'manual' && !route.paused && (
+              <Autocomplete
+                options={available}
+                value={carrier?.now ?? null}
+                disableClearable={!!carrier?.now}
+                disabled={pending || !available.length}
+                noOptionsText="没有匹配的节点"
+                onChange={(_, name) => {
+                  if (name && name !== carrier?.now)
+                    changeProxy('SMARTCLASH', name, carrier?.now ?? undefined)
+                }}
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    label="固定节点"
+                    placeholder="搜索节点"
+                    size="small"
+                  />
+                )}
+              />
+            )}
           </Stack>
-        </Box>
-        {!unified && <Alert severity="info">选择下方选路方式后，将使用统一线路组及国内直连规则。现有系统代理和 TUN 状态保持不变。</Alert>}
-        {!unified && <Button disabled={!data || pending} onClick={() => void selectPolicy(false)}>启用统一线路并手动固定</Button>}
-        <Tabs value={automatic ? 'auto' : 'manual'} onChange={(_, value: string) => void selectPolicy(value === 'auto')}>
-          <Tab label="自动选择" value="auto" disabled={!data || pending} />
-          <Tab label="手动固定" value="manual" disabled={!data || pending} />
-        </Tabs>
-        {automatic ? <SmartClashPanel /> : <>
-          <Alert severity="info">手动固定时不自动切换。请选择 SMARTCLASH 组中的线路；恢复自动选择后由后台接管。</Alert>
-          <CurrentProxyCard trafficOnly={unified} />
-        </>}
-        <Button onClick={() => navigate('/advanced-proxies')} sx={{ alignSelf: 'start' }}>高级策略组（修改前请确认规则是否引用该组）</Button>
+        </Paper>
+        {(error || data?.error) && (
+          <Alert severity="warning">{data?.error ?? String(error)}</Alert>
+        )}
+        {route.policy && !route.paused && (
+          <SmartClashPanel automatic={route.policy === 'auto'} />
+        )}
+        <Button
+          sx={{ alignSelf: 'flex-start' }}
+          onClick={() => navigate('/advanced-proxies')}
+        >
+          管理策略组与内核模式
+        </Button>
       </Stack>
     </BasePage>
   )
 }
-
 export default LinesPage

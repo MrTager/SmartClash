@@ -29,20 +29,11 @@ automatically; import them on the Profiles page.
   another node because it is faster or cheaper. An automatic switch requires two
   consecutive confirmed failures (in AI mode, `ai_reachable == Some(false)` or
   no HTTPS egress) plus a 10 second cooldown. Unknown AI results (429, challenge
-  pages, non-JSON bodies) are not failures and never trigger failover. Relaxed
-  fallback to an HTTPS-capable but AI-unverified node excludes candidates already
-  confirmed region-blocked, to avoid hopping between dead routes. Each round has
+  pages, non-JSON bodies) are not failures and never trigger failover. A replacement must pass the selected mode in the same round. Transport failures are checked against the live selector. Each round has
   a 45 second budget, with up to three isolated probes at once. High speed
   background checks use HTTPS only; bandwidth downloads require explicit
   optimization.
-- Manual selection pauses automatic failover only for the current session; it
-  does not rewrite the saved automatic preference, so restarting the app resumes
-  automatic failover. Explicit optimization still works while paused, and
-  pressing "restore automatic routing" resumes automatic selection. When the
-  active route is confirmed faulty but no measured candidate is confirmed
-  reachable, failover relaxes to the best reachable (HTTPS-verified) candidate
-  rather than staying on a dead route. Runtime generation and source
-  configuration are checked before applying a measured candidate.
+- Manual pins are stored per profile. Pinning disables automatic switching across restarts. Returning to manual restores the saved pin. Enabling automatic monitoring preserves the active route. Explicit optimization is available in automatic mode only.
 - Select up to 64 additional cached profiles to aggregate inline nodes. Node
   identities exclude display names; name collisions get fingerprint suffixes.
   Additional profile updates rebuild the active aggregate. Provider-only sources

@@ -54,6 +54,9 @@ pub struct PrfItem {
     pub selected: Option<Vec<PrfSelected>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub smartclash_pin: Option<std::string::String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub extra: Option<PrfExtra>,
 
     pub updated: Option<usize>,
@@ -230,6 +233,7 @@ impl PrfItem {
             file: Some(file),
             url: None,
             selected: None,
+            smartclash_pin: None,
             extra: None,
             option: Some(PrfOption {
                 update_interval,
@@ -409,6 +413,7 @@ impl PrfItem {
             file: Some(file),
             url: Some(url.as_str().into()),
             selected: None,
+            smartclash_pin: None,
             extra,
             option: Some(PrfOption {
                 update_interval,

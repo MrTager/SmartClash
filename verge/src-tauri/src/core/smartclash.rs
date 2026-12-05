@@ -32,6 +32,7 @@ pub struct Snapshot {
     pub chain: Vec<String>,
     pub status: String,
     pub busy: bool,
+    pub manual: bool,
     pub measurements: Vec<Measurement>,
     pub error: Option<String>,
 }
@@ -48,10 +49,10 @@ struct State {
     monitor: Option<tokio::task::JoinHandle<()>>,
     samples: HashMap<String, Sample>,
     failed: HashMap<String, Instant>,
-    manual: bool,
     owned_selection: Option<String>,
     last_switch: Option<Instant>,
     failures: u32,
+    chain_runtime: std::sync::Weak<Box<crate::config::runtime::IRuntime>>,
     source: Option<Mapping>,
 }
 
@@ -64,6 +65,7 @@ impl Default for State {
                 chain: Vec::new(),
                 status: "disabled".into(),
                 busy: false,
+                manual: false,
                 measurements: Vec::new(),
                 error: None,
             },
@@ -72,10 +74,11 @@ impl Default for State {
             monitor: None,
             samples: HashMap::new(),
             failed: HashMap::new(),
-            manual: false,
+
             owned_selection: None,
             last_switch: None,
             failures: 0,
+            chain_runtime: Default::default(),
             source: None,
         }
     }
@@ -99,7 +102,7 @@ async fn initialize() -> Result<()> {
             let settings = smartclash::load().await?;
             let mut state = STATE.lock();
             state.snapshot.status = if settings.enabled { "idle" } else { "disabled" }.into();
-            state.manual = !settings.automatic;
+            state.snapshot.manual = !settings.automatic;
             state.snapshot.settings = settings;
             Ok::<_, anyhow::Error>(())
         })
@@ -165,7 +168,9 @@ fn process_alive(pid: u32) -> bool {
         std::path::Path::new("/proc").join(pid.to_string()).exists()
     }
     #[cfg(not(target_os = "linux"))]
-    unsafe { libc::kill(pid as i32, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+    unsafe {
+        libc::kill(pid as i32, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
 }
 
 fn supersede(state: &mut State) {
@@ -188,6 +193,9 @@ pub fn invalidate_runtime() {
     state.last_switch = None;
     state.failures = 0;
     state.source = None;
+    state.chain_runtime = Default::default();
+    state.snapshot.selected = None;
+    state.snapshot.chain.clear();
 }
 
 fn fail(error: impl std::fmt::Display) -> Snapshot {
@@ -218,22 +226,39 @@ async fn source_config() -> Result<Mapping> {
     Ok(config)
 }
 
+async fn route_mode_active(mode: tauri_plugin_mihomo::models::ClashMode) -> Result<bool> {
+    use tauri_plugin_mihomo::models::ClashMode;
+    match mode {
+        ClashMode::Rule => Ok(true),
+        ClashMode::Direct => Ok(false),
+        ClashMode::Global => {
+            let proxies = Handle::mihomo().get_proxies().await?;
+            let mut seen = std::collections::HashSet::new();
+            let mut group = Some("GLOBAL");
+            while let Some(name) = group {
+                if name == GROUP {
+                    return Ok(true);
+                }
+                if !seen.insert(name) {
+                    break;
+                }
+                group = proxies.proxies.get(name).and_then(|proxy| proxy.now.as_deref());
+            }
+            Ok(false)
+        }
+    }
+}
+
 async fn actual_selection() -> Result<Option<String>> {
-    let proxies = tokio::time::timeout(Duration::from_secs(4), Handle::mihomo().get_proxies()).await??;
-    Ok(proxies.proxies.get(GROUP).and_then(|group| group.now.clone()))
+    let group = tokio::time::timeout(Duration::from_secs(4), Handle::mihomo().get_proxy_by_name(GROUP)).await??;
+    Ok(group.now)
 }
 
 /// 探测内核的出口网卡：绑定后探测流量绕过 TUN 直连候选节点。否则探测会套进
 /// 当前线路拿到 fake-IP，全部候选测得同一复合质量，断线时同时失败，自动切换失效。
 /// mihomo 的 /configs 并不回填自动检测的出口（实测为空），所以优先枚举网卡：
 /// 排除自身 TUN/常见虚拟/隧道适配器，选第一个带真实 IPv4 的。
-async fn probe_interface(tun_enabled: bool) -> Option<String> {
-    if let Ok(config) = tokio::time::timeout(Duration::from_secs(3), Handle::mihomo().get_base_config()).await
-        && let Ok(config) = config
-        && !config.interface_name.is_empty()
-    {
-        return Some(config.interface_name);
-    }
+fn fallback_interface(tun_enabled: bool) -> Option<String> {
     if tun_enabled {
         physical_interface_fallback()
     } else {
@@ -337,18 +362,33 @@ pub async fn get() -> Snapshot {
         return fail(error);
     }
     let generation = STATE.lock().generation;
-    if let Ok(selected) = actual_selection().await {
+    let running = *CoreManager::global().get_running_mode() != RunningMode::NotRunning;
+    let selected = if running {
+        actual_selection().await.ok().flatten()
+    } else {
+        None
+    };
+    let runtime = Config::runtime().await.data_arc();
+    let cached = {
+        let state = STATE.lock();
+        state.snapshot.selected == selected && state.chain_runtime.ptr_eq(&std::sync::Arc::downgrade(&runtime))
+    };
+    if !cached {
         let settings = STATE.lock().snapshot.settings.clone();
-        let chain = match (source_config().await, selected.as_deref()) {
-            (Ok(source), Some(selected)) => plan::build(&source, &settings)
+        let chain = if let Some(name) = &selected {
+            source_config()
+                .await
                 .ok()
-                .and_then(|plan| plan.candidates.into_iter().find(|candidate| candidate.name == selected))
+                .and_then(|source| plan::build(&source, &settings).ok())
+                .and_then(|plan| plan.candidates.into_iter().find(|candidate| &candidate.name == name))
                 .map(|candidate| candidate.chain)
-                .unwrap_or_else(|| vec![selected.to_owned()]),
-            _ => Vec::new(),
+                .unwrap_or_else(|| vec![name.clone()])
+        } else {
+            Vec::new()
         };
         let mut state = STATE.lock();
         if state.generation == generation {
+            state.chain_runtime = std::sync::Arc::downgrade(&runtime);
             state.snapshot.selected = selected;
             state.snapshot.chain = chain;
         }
@@ -361,7 +401,7 @@ fn ensure_monitor() {
     let mut state = STATE.lock();
     if !state.snapshot.settings.enabled
         || !state.snapshot.settings.automatic
-        || state.manual
+        || state.snapshot.manual
         || state.snapshot.busy
         || state.monitor.as_ref().is_some_and(|task| !task.is_finished())
     {
@@ -387,7 +427,7 @@ fn ensure_monitor() {
     }));
 }
 
-pub async fn patch(settings: Settings) -> Snapshot {
+pub async fn patch(settings: Settings, expected: Option<Settings>, policy: bool) -> Snapshot {
     if let Err(error) = initialize().await {
         return fail(error);
     }
@@ -403,25 +443,42 @@ pub async fn patch(settings: Settings) -> Snapshot {
     };
     let original_runtime = runtime.data_arc();
     let previous = STATE.lock().snapshot.settings.clone();
+    if expected.as_ref().is_some_and(|expected| expected != &previous) {
+        return fail("设置已变更，请重试");
+    }
+    let previous_manual = STATE.lock().snapshot.manual;
     let config_changed = previous.enabled != settings.enabled
         || previous.chain_enabled != settings.chain_enabled
-        || previous.entry_nodes != settings.entry_nodes
-        || previous.exit_nodes != settings.exit_nodes
+        || (settings.chain_enabled
+            && (previous.entry_nodes != settings.entry_nodes || previous.exit_nodes != settings.exit_nodes))
         || previous.source_profiles != settings.source_profiles
         || previous.smart_rules != settings.smart_rules
         || previous.explore_multihop != settings.explore_multihop;
     // 只有「自动维护」开关本身变化才解除本会话的手动保留；
     // 改动无关设置（模式、动画、出口偏好等）不得悄悄恢复自动切换。
     let automatic_changed = previous.automatic != settings.automatic;
+    let profiles = Config::profiles().await.data_arc();
+    let saved_pin = profiles
+        .current
+        .as_ref()
+        .and_then(|uid| profiles.get_item(uid).ok())
+        .and_then(|item| item.smartclash_pin.as_deref());
+    if policy && settings.automatic && previous.enabled && previous_manual && saved_pin.is_none() {
+        if let Ok(Some(node)) = actual_selection().await {
+            if let Err(error) = crate::config::profiles::record_smartclash_selection(GROUP, &node, true).await {
+                return fail(error);
+            }
+        }
+    }
     if let Err(error) = smartclash::save(&settings).await {
         return fail(error);
     }
     {
         let mut state = STATE.lock();
         supersede(&mut state);
-        if automatic_changed {
+        if automatic_changed || policy {
             state.owned_selection = None;
-            state.manual = !settings.automatic;
+            state.snapshot.manual = !settings.automatic;
         }
         state.samples.clear();
         state.failed.clear();
@@ -432,7 +489,7 @@ pub async fn patch(settings: Settings) -> Snapshot {
         state.snapshot.settings = settings.clone();
         state.snapshot.status = if !settings.enabled {
             "disabled"
-        } else if state.manual {
+        } else if state.snapshot.manual {
             "manual"
         } else {
             "idle"
@@ -454,12 +511,39 @@ pub async fn patch(settings: Settings) -> Snapshot {
             if let Err(rollback) = smartclash::save(&previous).await {
                 return fail(format!("运行配置应用失败：{error:#}；设置恢复失败：{rollback:#}"));
             }
-            STATE.lock().snapshot.settings = previous;
+            {
+                let mut state = STATE.lock();
+                state.snapshot.settings = previous;
+                state.snapshot.manual = previous_manual;
+                state.snapshot.status = if previous_manual { "manual" } else { "idle" }.into();
+            }
+            ensure_monitor();
             return fail(format!("运行配置应用失败，已恢复原设置：{error:#}"));
         }
         return fail(format!("设置及内核配置已生效，后续步骤失败：{error:#}"));
     }
     transaction.commit();
+    if policy && !settings.automatic {
+        if let Some(node) = saved_pin {
+            let _selection = crate::config::profiles::SELECTION_WRITE.lock().await;
+            crate::config::profiles::supersede_selected_activation();
+            if *CoreManager::global().get_running_mode() != RunningMode::NotRunning {
+                match actual_selection().await {
+                    Ok(Some(current)) if current == node => {}
+                    Ok(_) => {
+                        if let Err(error) = Handle::mihomo().select_node_for_group(GROUP, node).await {
+                            return fail(format!("已进入手动模式，无法恢复固定节点 {node}，请重新选择：{error}"));
+                        }
+                    }
+                    Err(error) => return fail(error),
+                }
+            }
+            if let Err(error) = crate::config::profiles::record_smartclash_selection(GROUP, node, true).await {
+                return fail(error);
+            }
+            Handle::refresh_clash();
+        }
+    }
     drop(_operation);
     drop(write);
     get().await
@@ -481,17 +565,21 @@ pub async fn pin_node(node: &str) -> Result<()> {
     {
         let mut state = STATE.lock();
         supersede(&mut state);
-        // 手动选择只在本会话暂停自动切换，不改写存盘的 automatic：
-        // 避免「曾经手动点过一次节点 → 自动切换被永久关闭且无人记得」导致断线后不切换。
-        // 恢复自动：重启应用，或在面板点「恢复自动选路」（optimize 会退出手动状态）。
-        state.manual = true;
+        state.snapshot.manual = true;
         state.failures = 0;
         state.last_switch = None;
+        state.chain_runtime = Default::default();
         state.snapshot.selected = Some(node.to_owned());
         state.snapshot.chain = vec![node.to_owned()];
         state.snapshot.status = "manual".into();
     }
-    crate::config::profiles::record_smartclash_selection(GROUP, node).await
+    let mut settings = STATE.lock().snapshot.settings.clone();
+    if settings.automatic {
+        settings.automatic = false;
+        smartclash::save(&settings).await?;
+        STATE.lock().snapshot.settings = settings;
+    }
+    crate::config::profiles::record_smartclash_selection(GROUP, node, true).await
 }
 
 pub async fn optimize() -> Snapshot {
@@ -514,7 +602,7 @@ fn allowed(state: &State, generation: u64) -> bool {
     state.generation == generation
         && state.snapshot.settings.enabled
         && state.snapshot.settings.automatic
-        && !state.manual
+        && !state.snapshot.manual
 }
 
 /// 当前线路是否仍然可用。
@@ -543,6 +631,23 @@ fn route_health(mode: Mode, measurement: &Measurement) -> RouteHealth {
         RouteHealth::Healthy
     } else {
         RouteHealth::Unknown
+    }
+}
+
+fn confirmation_url(sample: &Measurement) -> Option<&'static str> {
+    if sample.latency_ms.is_none() {
+        Some("https://www.gstatic.com/generate_204")
+    } else if sample.ai_transport_failed {
+        Some(probe::AI_TARGET)
+    } else {
+        None
+    }
+}
+
+fn confirmed_transport_health(delay: Option<u32>) -> RouteHealth {
+    match delay {
+        Some(0) => RouteHealth::Failed,
+        Some(_) | None => RouteHealth::Unknown,
     }
 }
 
@@ -601,37 +706,6 @@ fn ranking<'a>(
     candidates
 }
 
-/// 兜底选路：只要求候选探测到出网（HTTPS 204 通过、即 latency_ms 有值），
-/// 不要求 AI 可达性确认。用于当前线路已确认故障、但严格准入（ranking）
-/// 没有任何「确认可用」备用的场景，避免卡在完全断线的节点上。
-/// AI 模式排除已明确判定不可达的候选，防止在若干被地区封锁的节点间反复横跳。
-fn relaxed_ranking<'a>(
-    plan: &'a Plan,
-    samples: &HashMap<String, Sample>,
-    settings: &Settings,
-    round_started: Instant,
-) -> Vec<&'a Candidate> {
-    let mut candidates: Vec<_> = plan
-        .candidates
-        .iter()
-        .filter(|candidate| {
-            samples.get(&candidate.name).is_some_and(|sample| {
-                (sample.checked >= round_started || sample.checked.elapsed() <= FRESH)
-                    && sample.measurement.latency_ms.is_some()
-                    && (settings.mode != Mode::Ai || sample.measurement.ai_reachable != Some(false))
-            })
-        })
-        .collect();
-    candidates.sort_by(|left, right| {
-        let l = &samples[&left.name].measurement;
-        let r = &samples[&right.name].measurement;
-        (settings.prefer_non_hong_kong && left.hong_kong)
-            .cmp(&(settings.prefer_non_hong_kong && right.hong_kong))
-            .then_with(|| l.latency_ms.cmp(&r.latency_ms))
-    });
-    candidates
-}
-
 struct BusyGuard(u64);
 impl Drop for BusyGuard {
     fn drop(&mut self) {
@@ -662,6 +736,9 @@ async fn run(explicit: bool) -> Result<()> {
         let _operation = OPERATIONS.lock().await;
         let mut state = STATE.lock();
         ensure!(state.snapshot.settings.enabled, "请先启用 SmartClash");
+        if explicit {
+            ensure!(allowed(&state, state.generation), "手动固定中，请先启用自动选路");
+        }
         if state.snapshot.busy {
             if !explicit {
                 return Ok(());
@@ -669,11 +746,11 @@ async fn run(explicit: bool) -> Result<()> {
             // 手动优化取代进行中的监控轮次，而不是被静默丢弃。
             supersede(&mut state);
         }
-        if !explicit && (!state.snapshot.settings.automatic || state.manual) {
+        if !explicit && (!state.snapshot.settings.automatic || state.snapshot.manual) {
             return Ok(());
         }
         if explicit && state.snapshot.settings.automatic {
-            state.manual = false;
+            state.snapshot.manual = false;
             state.owned_selection = None;
             state.failures = 0;
         }
@@ -687,7 +764,8 @@ async fn run(explicit: bool) -> Result<()> {
         let readiness = CoreManager::global().current_core_readiness_generation();
         ensure!(readiness.is_some(), "请先启动内核并应用订阅");
         let source = source_config().await?;
-        if source.get("mode").and_then(Value::as_str) == Some("direct") {
+        let live = tokio::time::timeout(Duration::from_secs(3), Handle::mihomo().get_base_config()).await??;
+        if !route_mode_active(live.mode).await? {
             STATE.lock().snapshot.status = "direct".into();
             return Ok(());
         }
@@ -704,13 +782,13 @@ async fn run(explicit: bool) -> Result<()> {
         let plan = plan::build(&source, &settings)?;
         plan::require_inline(&plan)?;
         let binary = binary().await?;
-        let tun_enabled = source
-            .get("tun")
-            .and_then(|tun| tun.get("enable"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let interface = probe_interface(tun_enabled).await;
+        let interface = if live.interface_name.is_empty() {
+            fallback_interface(live.tun.enable)
+        } else {
+            Some(live.interface_name)
+        };
         let baseline = actual_selection().await?;
+        ensure!(baseline.is_some(), "等待内核加载线路组");
         {
             let mut state = STATE.lock();
             if !explicit
@@ -719,7 +797,7 @@ async fn run(explicit: bool) -> Result<()> {
                     .as_ref()
                     .is_some_and(|owned| Some(owned) != baseline.as_ref())
             {
-                state.manual = true;
+                state.snapshot.manual = true;
                 state.snapshot.selected = baseline;
                 state.snapshot.status = "manual".into();
                 return Ok(());
@@ -841,13 +919,29 @@ async fn run(explicit: bool) -> Result<()> {
             }
         }
         drop(probes);
-        let best = {
-            let mut state = STATE.lock();
-            let health = baseline
+        let active_sample = {
+            let state = STATE.lock();
+            baseline
                 .as_ref()
                 .and_then(|name| state.samples.get(name))
                 .filter(|sample| sample.checked >= scan_started)
-                .map(|sample| route_health(settings.mode, &sample.measurement));
+                .map(|sample| sample.measurement.clone())
+        };
+        let mut health = active_sample.as_ref().map(|sample| route_health(settings.mode, sample));
+        if !explicit
+            && let Some(sample) = active_sample.as_ref()
+            && let Some(url) = confirmation_url(sample)
+        {
+            let delay = Handle::mihomo()
+                .delay_proxy_by_name(GROUP, url, 3500)
+                .await
+                .ok()
+                .map(|result| result.delay);
+            health = Some(confirmed_transport_health(delay));
+        }
+        let best = {
+            let mut state = STATE.lock();
+            ensure!(state.generation == generation, "线路状态已改变，取消本轮检测");
             // 只累计连续确认故障：健康或未知结果都会清零，避免 429/挑战页
             // 与偶发丢包逐渐累积成「断线」。
             if health == Some(RouteHealth::Failed) {
@@ -872,19 +966,10 @@ async fn run(explicit: bool) -> Result<()> {
                     },
                     ..settings.clone()
                 };
-                let best = ranking(&plan, &state.samples, &ranking_settings, scan_started)
-                    .first()
-                    .map(|candidate| (*candidate).clone());
-                // 当前线路已确认故障但没有任何「确认可用」的备用时，放宽到
-                // 「至少能出网」的候选，避免一直卡在完全断线的节点上。
-                // 显式优化仍坚持严格准入，不对用户隐瞒候选的真实质量。
-                match best {
-                    Some(best) => Some(best),
-                    None if failover => relaxed_ranking(&plan, &state.samples, &ranking_settings, scan_started)
-                        .first()
-                        .map(|candidate| (*candidate).clone()),
-                    None => None,
-                }
+                ranking(&plan, &state.samples, &ranking_settings, scan_started)
+                    .into_iter()
+                    .find(|candidate| explicit || state.samples[&candidate.name].checked >= scan_started)
+                    .cloned()
             };
             ready
         };
@@ -900,10 +985,14 @@ async fn run(explicit: bool) -> Result<()> {
             "运行配置已改变，丢弃旧探测结果"
         );
         let _selection = crate::config::profiles::SELECTION_WRITE.lock().await;
+        if !route_mode_active(Handle::mihomo().get_base_config().await?.mode).await? {
+            STATE.lock().snapshot.status = "direct".into();
+            return Ok(());
+        }
         let actual = actual_selection().await?;
         if actual != baseline {
             let mut state = STATE.lock();
-            state.manual = true;
+            state.snapshot.manual = true;
             state.snapshot.selected = actual;
             state.snapshot.status = "manual".into();
             return Ok(());
@@ -912,7 +1001,7 @@ async fn run(explicit: bool) -> Result<()> {
             return Ok(());
         }
         let can_switch = { allowed(&STATE.lock(), generation) };
-        if can_switch || explicit {
+        if can_switch {
             let switched = actual.as_deref() != Some(best.name.as_str());
             if switched {
                 // 仅修改独立 SMARTCLASH 组，不改变父组、规则、系统代理或 TUN。
@@ -951,13 +1040,27 @@ async fn run(explicit: bool) -> Result<()> {
             }
             // 先落状态再记录；记录失败只降级为警告，不能让下一轮误判成手动操作。
             if switched {
-                if let Err(error) = crate::config::profiles::record_smartclash_selection(GROUP, &best.name).await {
+                if let Err(error) = crate::config::profiles::record_smartclash_selection(GROUP, &best.name, false).await
+                {
                     logging!(
                         warn,
                         Type::Core,
                         "线路已切换但未能记录选择，下次配置重载可能回退：{error:#}"
                     );
                 }
+                logging!(
+                    info,
+                    Type::Core,
+                    "SmartClash {}: {} -> {} ({:?})",
+                    if explicit {
+                        "requested optimization"
+                    } else {
+                        "confirmed failover"
+                    },
+                    actual.as_deref().unwrap_or_default(),
+                    best.name,
+                    settings.mode
+                );
                 Handle::refresh_clash();
                 let auto_close = Config::verge()
                     .await
@@ -1004,9 +1107,9 @@ mod tests {
         let mut state = State::default();
         state.snapshot.settings.enabled = true;
         assert!(allowed(&state, 0));
-        state.manual = true;
+        state.snapshot.manual = true;
         assert!(!allowed(&state, 0));
-        state.manual = false;
+        state.snapshot.manual = false;
         supersede(&mut state);
         assert!(!allowed(&state, 0));
         state.snapshot.settings.automatic = false;
@@ -1020,6 +1123,7 @@ mod tests {
             latency_ms: latency,
             bytes_per_second: None,
             ai_reachable: ai,
+            ai_transport_failed: false,
         };
         // The regression: 429 / unknown challenge / non-JSON responses map to None.
         // Treating None as healthy reset the failure counter and never switched.
@@ -1040,6 +1144,7 @@ mod tests {
             latency_ms: latency,
             bytes_per_second: None,
             ai_reachable: ai,
+            ai_transport_failed: false,
         };
         // 429 / 挑战页 / 非 JSON：未知，既不算健康也不算断线。
         assert_eq!(route_health(Mode::Ai, &measure(Some(20), None)), RouteHealth::Unknown);
@@ -1064,6 +1169,26 @@ mod tests {
     }
 
     #[test]
+    fn an_isolated_transport_failure_cannot_override_a_working_live_route() {
+        for live in [None, Some(1), Some(250)] {
+            assert!(!should_failover(
+                false,
+                true,
+                Some(confirmed_transport_health(live)),
+                8,
+                None
+            ));
+        }
+        assert!(should_failover(
+            false,
+            true,
+            Some(confirmed_transport_health(Some(0))),
+            2,
+            None
+        ));
+    }
+
+    #[test]
     fn only_repeated_confirmed_failure_allows_background_failover() {
         let health = Some(RouteHealth::Failed);
         assert!(!should_failover(false, true, health, 1, None));
@@ -1077,7 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn relaxed_ranking_skips_candidates_confirmed_blocked_for_ai() {
+    fn ai_failover_requires_a_verified_replacement() {
         let settings = Settings {
             enabled: true,
             mode: Mode::Ai,
@@ -1106,6 +1231,7 @@ mod tests {
                         name: "hk".into(),
                         latency_ms: Some(5),
                         bytes_per_second: None,
+                        ai_transport_failed: false,
                         ai_reachable: None,
                     },
                     checked: Instant::now(),
@@ -1118,6 +1244,7 @@ mod tests {
                         name: "jp".into(),
                         latency_ms: Some(90),
                         bytes_per_second: None,
+                        ai_transport_failed: false,
                         ai_reachable: Some(false),
                     },
                     checked: Instant::now(),
@@ -1126,10 +1253,6 @@ mod tests {
         ]);
         // 严格准入：AI 模式下两者都没有确认可达（Some(true)），无候选。
         assert!(ranking(&plan, &samples, &settings, Instant::now()).is_empty());
-        // 兜底准入：未知候选（hk）可用；已确认被地区封锁的 jp 不能作为跳板。
-        let relaxed = relaxed_ranking(&plan, &samples, &settings, Instant::now());
-        assert_eq!(relaxed.len(), 1);
-        assert_eq!(relaxed[0].name, "hk");
     }
 
     #[test]
@@ -1161,6 +1284,7 @@ mod tests {
                         name: "hk".into(),
                         latency_ms: Some(5),
                         bytes_per_second: None,
+                        ai_transport_failed: false,
                         ai_reachable: None,
                     },
                     checked: Instant::now(),
@@ -1173,6 +1297,7 @@ mod tests {
                         name: "jp".into(),
                         latency_ms: Some(90),
                         bytes_per_second: None,
+                        ai_transport_failed: false,
                         ai_reachable: None,
                     },
                     checked: Instant::now(),

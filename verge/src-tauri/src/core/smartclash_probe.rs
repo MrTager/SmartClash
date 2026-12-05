@@ -16,7 +16,7 @@ use tokio::{
 };
 
 const HTTPS_TARGET: &str = "https://cp.cloudflare.com/generate_204";
-const AI_TARGET: &str = "https://api.openai.com/v1/models";
+pub(super) const AI_TARGET: &str = "https://api.openai.com/v1/models";
 const SPEED_TARGET: &str = "https://speed.cloudflare.com/__down?bytes=1048576";
 const DOWNLOAD_LIMIT: usize = 1_048_576;
 
@@ -27,6 +27,9 @@ pub struct Measurement {
     pub latency_ms: Option<u64>,
     pub bytes_per_second: Option<f64>,
     pub ai_reachable: Option<bool>,
+    #[serde(skip)]
+    #[specta(skip)]
+    pub ai_transport_failed: bool,
 }
 
 impl Measurement {
@@ -36,13 +39,14 @@ impl Measurement {
             latency_ms: None,
             bytes_per_second: None,
             ai_reachable: None,
+            ai_transport_failed: false,
         }
     }
 }
 
 pub fn classify_ai(status: u16, body: &[u8]) -> Option<bool> {
-    if status == 0 || status >= 500 {
-        return Some(false);
+    if status == 429 || status >= 500 {
+        return None;
     }
     let value: Json = serde_json::from_slice(body).ok()?;
     let message = value
@@ -270,14 +274,16 @@ async fn check_latency(client: &Client) -> Result<u64> {
     Ok(started.elapsed().as_millis().max(1) as u64)
 }
 
-async fn check_ai(client: &Client, endpoint: &str) -> Option<bool> {
+async fn check_ai(client: &Client, endpoint: &str) -> reqwest::Result<Option<bool>> {
     match client.get(endpoint).send().await {
         Ok(response) => {
             let status = response.status().as_u16();
-            let body = limited_body(response, 65_536).await.ok()?;
-            classify_ai(status, &body)
+            Ok(limited_body(response, 65_536)
+                .await
+                .ok()
+                .and_then(|body| classify_ai(status, &body)))
         }
-        Err(_) => Some(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -300,7 +306,13 @@ pub async fn measure(
     };
     result.latency_ms = Some(latency);
     if mode == Mode::Ai {
-        result.ai_reachable = check_ai(&client, AI_TARGET).await;
+        match check_ai(&client, AI_TARGET).await {
+            Ok(value) => result.ai_reachable = value,
+            Err(_) => {
+                result.ai_transport_failed = true;
+                result.ai_reachable = Some(false);
+            }
+        }
     }
     if mode == Mode::HighSpeed {
         let started = Instant::now();
@@ -334,7 +346,7 @@ mod tests {
             drop(listener.accept().await);
         });
         let client = Client::builder().no_proxy().timeout(Duration::from_secs(1)).build()?;
-        assert_eq!(check_ai(&client, &endpoint).await, Some(false));
+        assert!(check_ai(&client, &endpoint).await.is_err());
         server.await?;
         Ok(())
     }
@@ -352,6 +364,7 @@ mod tests {
             ),
             Some(false)
         );
+        assert_eq!(classify_ai(503, b"temporarily unavailable"), None);
         assert_eq!(classify_ai(429, br#"{"error":{"message":"rate limit"}}"#), None);
         assert_eq!(classify_ai(200, b"<html>AI available</html>"), None);
         assert_eq!(classify_ai(401, br#"{"message":"unauthorized"}"#), None);

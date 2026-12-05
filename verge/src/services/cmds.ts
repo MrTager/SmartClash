@@ -23,8 +23,11 @@ import type { SmartClashSettings } from './smartclash-types'
 
 export const getSmartClashState = () => commands.getSmartclashState()
 export const getSmartClashMap = () => commands.getSmartclashMap()
-export const patchSmartClashSettings = (settings: SmartClashSettings) =>
-  commands.patchSmartclashSettings(settings)
+export const patchSmartClashSettings = (
+  settings: SmartClashSettings,
+  expected: SmartClashSettings,
+  policy: boolean,
+) => commands.patchSmartclashSettings(settings, expected, policy)
 export const optimizeSmartClash = () => commands.optimizeSmartclash()
 export async function copySmartClashSubscription() {
   await writeText(await commands.getSmartclashSubscription())
