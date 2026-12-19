@@ -126,6 +126,10 @@ cargo test -p clash-verge --lib --features clippy --locked
 
 `clippy` 特性沿用上游约定，为代码检查跳过 Tauri 资源准备。
 
+### Intel macOS 打包检查
+
+[GitHub Actions 的 Intel 打包检查](.github/workflows/intel-packaging-smoke.yml) 在 Intel macOS 上构建 `SmartClash.app`，校验主程序、两个 Mihomo 内核及服务辅助程序均包含 `x86_64`。它不启动应用、不安装系统服务、不做发布签名或公证，也不上传安装包。通过此检查表示包体构建及架构校验通过，不代表实际启动、联网或系统代理已验证。
+
 ## 项目结构
 
 ```text
