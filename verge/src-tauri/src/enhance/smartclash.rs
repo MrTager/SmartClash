@@ -193,6 +193,7 @@ pub fn rules(config: &mut Mapping) -> Result<()> {
         .cloned()
         .unwrap_or_default();
     for (name, file, behavior) in [
+        ("smartclash-foreign-ai", "foreign-ai", "domain"),
         ("smartclash-cn", "direct", "domain"),
         ("smartclash-custom", "custom-direct", "domain"),
         ("smartclash-ip", "cncidr", "ipcidr"),
@@ -218,6 +219,7 @@ pub fn rules(config: &mut Mapping) -> Result<()> {
             "IP-CIDR6,::1/128,DIRECT,no-resolve",
             "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
             "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+            "RULE-SET,smartclash-foreign-ai,SMARTCLASH",
             "RULE-SET,smartclash-cn,DIRECT",
             "RULE-SET,smartclash-custom,DIRECT",
             "RULE-SET,smartclash-ip,DIRECT,no-resolve",
