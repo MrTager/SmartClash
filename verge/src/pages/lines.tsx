@@ -51,7 +51,7 @@ const LinesPage = () => {
             <Chip size="small" variant="outlined" label="切换选路不改变系统代理或 TUN" />
           </Stack>
         </Box>
-        {!unified && <Alert severity="info">选择下方选路方式后，将使用统一线路组及国内直连规则。现有系统代理和 TUN 状态保持不变。</Alert>}
+        {!unified && <Alert severity="info">选择下方选路方式后，将启用统一线路组和内置规则：局域网和私有目标优先直连，其次匹配 OpenAI 与已收录的海外 AI 代理，再判断国内直连。现有系统代理和 TUN 状态保持不变。</Alert>}
         {!unified && <Button disabled={!data || pending} onClick={() => void selectPolicy(false)}>启用统一线路并手动固定</Button>}
         <Tabs value={automatic ? 'auto' : 'manual'} onChange={(_, value: string) => void selectPolicy(value === 'auto')}>
           <Tab label="自动选择" value="auto" disabled={!data || pending} />
