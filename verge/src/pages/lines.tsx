@@ -12,7 +12,7 @@ import { showNotice } from '@/services/notice-service'
 
 const LinesPage = () => {
   const navigate = useNavigate()
-  const { data, patch } = useSmartClash()
+  const { data, error, patch } = useSmartClash()
   const { proxyView } = useProxiesData()
   const [pending, setPending] = useState(false)
   const automatic = !!data?.settings.enabled && !!data.settings.automatic && data.status !== 'manual'
@@ -20,7 +20,7 @@ const LinesPage = () => {
   const unified = !!data?.settings.enabled && !!data.settings.smartRules
 
   const selectPolicy = async (value: boolean) => {
-    if (!data || pending) return
+    if (!data || error || pending) return
     setPending(true)
     try {
       const result = await patch(routePolicy(data.settings, value))
@@ -44,18 +44,19 @@ const LinesPage = () => {
         <Box sx={{ p: 2.5, borderRadius: 3, bgcolor: 'action.hover' }}>
           <Typography variant="overline">当前生效线路</Typography>
           <Typography variant="h5" sx={{ overflowWrap: 'anywhere' }}>
-            {unified ? (carrier?.now ?? '等待内核加载线路') : '按现有订阅规则分流'}
+            {!data ? (error ? '无法读取线路状态' : '正在读取线路状态…') : unified ? (carrier?.now ?? '等待内核加载线路') : '按现有订阅规则分流'}
           </Typography>
           <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
             <Chip size="small" label={automatic ? '自动选择' : '手动固定 / 订阅策略'} />
             <Chip size="small" variant="outlined" label="切换选路不改变系统代理或 TUN" />
           </Stack>
         </Box>
-        {!unified && <Alert severity="info">选择下方选路方式后，将启用统一线路组和内置规则：局域网和私有目标优先直连，其次匹配 OpenAI 与已收录的海外 AI 代理，再判断国内直连。现有系统代理和 TUN 状态保持不变。</Alert>}
-        {!unified && <Button disabled={!data || pending} onClick={() => void selectPolicy(false)}>启用统一线路并手动固定</Button>}
+        {error && <Alert severity="warning">未能读取最新线路状态，暂不能切换选路。后台会自动重试。</Alert>}
+        {data && !unified && <Alert severity="info">选择下方选路方式后，将启用统一线路组和内置规则：局域网和私有目标优先直连，其次匹配 OpenAI 与已收录的海外 AI 代理，再判断国内直连。现有系统代理和 TUN 状态保持不变。</Alert>}
+        {!unified && <Button disabled={!data || !!error || pending} onClick={() => void selectPolicy(false)}>启用统一线路并手动固定</Button>}
         <Tabs value={automatic ? 'auto' : 'manual'} onChange={(_, value: string) => void selectPolicy(value === 'auto')}>
-          <Tab label="自动选择" value="auto" disabled={!data || pending} />
-          <Tab label="手动固定" value="manual" disabled={!data || pending} />
+          <Tab label="自动选择" value="auto" disabled={!data || !!error || pending} />
+          <Tab label="手动固定" value="manual" disabled={!data || !!error || pending} />
         </Tabs>
         {automatic ? <SmartClashPanel /> : <>
           <Alert severity="info">手动固定时不自动切换。请选择 SMARTCLASH 组中的线路；恢复自动选择后由后台接管。</Alert>
