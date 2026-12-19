@@ -130,7 +130,7 @@ export function SmartClashPanel() {
   const effectiveRoute = !data?.settings.enabled
     ? '智能选路未启用，流量按订阅原有规则分流。'
     : rulesActive
-      ? `规则（国内直连，其余走智能）→ SMARTCLASH → ${smartNow ?? '检测中…'}`
+      ? `规则（局域网直连 · 海外 AI 优先代理 · 国内直连）→ SMARTCLASH → ${smartNow ?? '检测中…'}`
       : '按订阅原有规则分流；仅当业务组手动选择 SMARTCLASH 时走智能链路。'
   const idlePicked = aggregateGroup?.now
   const idleHint =
@@ -299,9 +299,9 @@ export function SmartClashPanel() {
             label="地球动画"
           />
           <Typography variant="caption" color="text.secondary">
-            规则只把流量交给它匹配到的组：启用国内直连规则后，非国内流量统一走
+            启用内置规则后，先匹配局域网和私有目标直连，再把 OpenAI 和已收录的海外 AI 域名交给
             SMARTCLASH
-            组（即上方生效链路）。其它组的节点选择不影响流量，除非某条规则引用了该组。
+            组，之后才判断国内直连。未匹配的流量也走 SMARTCLASH。
           </Typography>
           <Button
             variant="contained"
