@@ -61,7 +61,13 @@ AI 检测不进行模型推理，也不代表 ChatGPT 网页登录、账号地�
 
 ### 分流与导出
 
-SmartClash 国内直连规则默认关闭。启用后使用自有规则仓库的 `direct.yaml`、`custom-direct.yaml` 和 `cncidr.yaml`，内核运行期间每小时更新；本机/私网及国内域名/IP 直连，未匹配流量走 `SMARTCLASH`。
+SmartClash 国内直连规则默认关闭。启用后，分流按以下顺序匹配：
+
+1. 本机和私网地址直连。
+2. [`foreign-ai.yaml`](https://github.com/MrTager/SmartClash-Rules/blob/main/rules/foreign-ai.yaml) 中已收录的海外 AI 域名（包括 OpenAI）走 `SMARTCLASH`，优先于国内直连规则。
+3. `direct.yaml`、`custom-direct.yaml` 和 `cncidr.yaml` 命中的国内域名或 IP 直连，其余流量走 `SMARTCLASH`。
+
+这些规则由内核运行期间每小时更新。
 
 “复制本机订阅链接”可供同一台电脑上的其他客户端读取；链接仅在 SmartClash 运行时有效，不是公网订阅服务。链接令牌及导出的 YAML 都应妥善保存，导出内容包含代理节点凭据。
 
