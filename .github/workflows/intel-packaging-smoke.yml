@@ -1,0 +1,56 @@
+name: SmartClash Intel packaging smoke
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/intel-packaging-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: verge
+    env:
+      HUSKY: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/verge/target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.0'
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verge/package.json
+          run_install: false
+      - run: |
+          test "$(uname -m)" = x86_64
+          rustup target add x86_64-apple-darwin
+          rustc --version
+          node --version
+          pnpm --version
+          pnpm install --frozen-lockfile
+      - run: pnpm prebuild x86_64-apple-darwin
+      - run: pnpm tauri build --target x86_64-apple-darwin --bundles app
+      - name: Inspect Intel bundle without launching it
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$CARGO_TARGET_DIR/x86_64-apple-darwin/release/bundle/macos/SmartClash.app"
+          main="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          for name in "$main" verge-mihomo verge-mihomo-alpha; do
+            /usr/bin/lipo -verify_arch x86_64 "$app/Contents/MacOS/$name"
+          done
+          for name in clash-verge-service clash-verge-service-install clash-verge-service-uninstall; do
+            path="$app/Contents/Resources/resources/$name"
+            test -x "$path"
+            /usr/bin/lipo -verify_arch x86_64 "$path"
+          done
