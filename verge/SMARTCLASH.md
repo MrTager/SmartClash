@@ -52,8 +52,10 @@ automatically; import them on the Profiles page.
   bounded in practice by runtime configuration size. Optional automatic
   exploration adds up to 48 bounded two-hop candidates. It does not
   reproduce the legacy unbounded-depth exploration strategy.
-- Optional SmartClash rules replace subscription routing with local/private
-  direct, domestic domain/IP direct and `MATCH,SMARTCLASH`. The three providers
+- Optional SmartClash rules replace subscription routing. Local and private
+  destinations are matched first. The `foreign-ai` provider then routes known
+  overseas AI domains through `SMARTCLASH`, before the domestic domain/IP
+  direct rules; remaining traffic uses `MATCH,SMARTCLASH`. The four providers
   come from `MrTager/SmartClash-Rules` and refresh hourly while Mihomo runs.
 - Local subscription export runs on the existing loopback server and requires
   a private random token. It exports nodes, the smart selector and routing rules,
