@@ -47,10 +47,10 @@ jobs:
           app="$CARGO_TARGET_DIR/x86_64-apple-darwin/release/bundle/macos/SmartClash.app"
           main="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           for name in "$main" verge-mihomo verge-mihomo-alpha; do
-            /usr/bin/lipo -verify_arch x86_64 "$app/Contents/MacOS/$name"
+            /usr/bin/lipo "$app/Contents/MacOS/$name" -verify_arch x86_64
           done
           for name in clash-verge-service clash-verge-service-install clash-verge-service-uninstall; do
             path="$app/Contents/Resources/resources/$name"
             test -x "$path"
-            /usr/bin/lipo -verify_arch x86_64 "$path"
+            /usr/bin/lipo "$path" -verify_arch x86_64
           done
