@@ -128,7 +128,7 @@ cargo test -p clash-verge --lib --features clippy --locked
 
 ### Intel macOS 打包检查
 
-[GitHub Actions 的 Intel 打包检查](.github/workflows/intel-packaging-smoke.yml) 在 Intel macOS 上构建 `SmartClash.app`，校验主程序、两个 Mihomo 内核及服务辅助程序均包含 `x86_64`。它不启动应用、不安装系统服务、不做发布签名或公证，也不上传安装包。通过此检查表示包体构建及架构校验通过，不代表实际启动、联网或系统代理已验证。
+[GitHub Actions 的 Intel 打包检查](.github/workflows/intel-packaging-smoke.yml) 在 Intel macOS 上构建 `SmartClash.app`，校验主程序、两个 Mihomo 内核及服务辅助程序均包含 `x86_64`。它还会在临时目录中分别运行随包附带的稳定版和 Alpha 版 Mihomo 的 `-v`，要求两者均报告 `darwin amd64`。这只验证内核的版本命令，不启动图形界面、不加载代理配置、不安装系统服务，不做发布签名或公证，也不上传安装包；不代表联网或系统代理已验证。
 
 ## 项目结构
 
