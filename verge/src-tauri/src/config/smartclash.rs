@@ -135,4 +135,38 @@ mod tests {
         assert_eq!(settings, expected);
         Ok(())
     }
+
+    #[test]
+    fn legacy_settings_without_optional_flags_preserve_user_choices() -> Result<()> {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "mode": "ai",
+            "automatic": false,
+            "preferNonHongKong": false,
+            "chainEnabled": true,
+            "entryNodes": ["Entry"],
+            "exitNodes": ["Exit"],
+            "globeAnimation": false
+        }))?;
+
+        settings.validate()?;
+        assert_eq!(
+            settings,
+            Settings {
+                enabled: true,
+                mode: Mode::Ai,
+                automatic: false,
+                prefer_non_hong_kong: false,
+                chain_enabled: true,
+                entry_nodes: vec!["Entry".into()],
+                exit_nodes: vec!["Exit".into()],
+                globe_animation: false,
+                ..Settings::default()
+            }
+        );
+        assert!(!settings.smart_rules);
+        assert!(!settings.explore_multihop);
+        assert!(settings.source_profiles.is_empty());
+        Ok(())
+    }
 }
