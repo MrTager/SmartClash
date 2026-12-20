@@ -54,3 +54,15 @@ jobs:
             test -x "$path"
             /usr/bin/lipo "$path" -verify_arch x86_64
           done
+      - name: Run bundled Mihomo version probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$CARGO_TARGET_DIR/x86_64-apple-darwin/release/bundle/macos/SmartClash.app"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          for name in verge-mihomo verge-mihomo-alpha; do
+            output="$(cd "$scratch" && HOME="$scratch" XDG_CONFIG_HOME="$scratch" "$app/Contents/MacOS/$name" -v)"
+            printf '%s\n' "$output"
+            grep -Eq '^Mihomo Meta .+ darwin amd64 ' <<<"$output"
+          done
