@@ -341,4 +341,19 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn rules_route_foreign_ai_before_direct_rule_sets() -> Result<()> {
+        let mut config = Mapping::new();
+        rules(&mut config)?;
+
+        let entries = config["rules"].as_sequence().unwrap();
+        let index = |rule| entries.iter().position(|entry| entry.as_str() == Some(rule)).unwrap();
+        let foreign_ai = index("RULE-SET,smartclash-foreign-ai,SMARTCLASH");
+        assert!(foreign_ai < index("RULE-SET,smartclash-cn,DIRECT"));
+        assert!(foreign_ai < index("RULE-SET,smartclash-custom,DIRECT"));
+        assert!(foreign_ai < index("RULE-SET,smartclash-ip,DIRECT,no-resolve"));
+        assert_eq!(entries.last().and_then(Value::as_str), Some("MATCH,SMARTCLASH"));
+        Ok(())
+    }
 }
