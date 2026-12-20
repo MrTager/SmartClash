@@ -299,4 +299,46 @@ mod tests {
         assert_eq!(nodes[0]["server"].as_str(), Some("192.0.2.1"));
         Ok(())
     }
+
+    #[test]
+    fn rules_preserve_existing_rule_providers() -> Result<()> {
+        let mut config: Mapping = serde_yaml_ng::from_str(
+            "rule-providers: {existing: {type: file, behavior: domain, path: ./rules/existing.yaml}}",
+        )?;
+        let existing = config["rule-providers"]["existing"].clone();
+
+        rules(&mut config)?;
+
+        let providers = config["rule-providers"].as_mapping().unwrap();
+        assert_eq!(providers.len(), 5);
+        assert_eq!(providers["existing"], existing);
+        assert_eq!(providers["smartclash-foreign-ai"]["proxy"].as_str(), Some("SMARTCLASH"));
+        Ok(())
+    }
+
+    #[test]
+    fn rules_keep_lan_direct_before_proxy_rules() -> Result<()> {
+        let mut config = Mapping::new();
+        rules(&mut config)?;
+
+        let entries = config["rules"].as_sequence().unwrap();
+        let ai = entries
+            .iter()
+            .position(|entry| entry.as_str() == Some("RULE-SET,smartclash-foreign-ai,SMARTCLASH"))
+            .expect("foreign AI proxy rule");
+        for direct in [
+            "DOMAIN-SUFFIX,local,DIRECT",
+            "DOMAIN-SUFFIX,lan,DIRECT",
+            "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+            "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "IP-CIDR6,::1/128,DIRECT,no-resolve",
+            "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+            "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+        ] {
+            assert!(entries[..ai].iter().any(|entry| entry.as_str() == Some(direct)), "{direct}");
+        }
+        Ok(())
+    }
 }
