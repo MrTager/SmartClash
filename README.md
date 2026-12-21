@@ -121,6 +121,7 @@ pnpm web:dev    # 仅运行前端，不启动 Rust 后端或代理内核
 ```powershell
 pnpm typecheck
 pnpm test
+pnpm perf:test
 pnpm arch:check
 pnpm web:build
 cargo test -p clash-verge --lib --features clippy --locked
