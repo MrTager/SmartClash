@@ -129,6 +129,8 @@ cargo test -p clash-verge --lib --features clippy --locked
 
 `clippy` 特性沿用上游约定，为代码检查跳过 Tauri 资源准备。
 
+在仓库根目录运行 `node verge/scripts/check-service-version.mjs`，可检查系统服务的 Git 标签、Cargo 版本和 README 的版本说明是否一致；该命令只读取文件，不会安装或启动服务。退出码 `0` 表示版本一致或已跳过本地路径依赖，`1` 表示版本不一致或缺少有效的版本标签，`2` 表示无法读取检查所需文件。
+
 ### Intel macOS 打包检查
 
 [GitHub Actions 的 Intel 打包检查](.github/workflows/intel-packaging-smoke.yml) 在 Intel macOS 上构建 `SmartClash.app`，校验主程序、两个 Mihomo 内核及服务辅助程序均包含 `x86_64`。它还会在临时目录中分别运行随包附带的稳定版和 Alpha 版 Mihomo 的 `-v`，要求两者均报告 `darwin amd64`。这只验证内核的版本命令，不启动图形界面、不加载代理配置、不安装系统服务，不做发布签名或公证，也不上传安装包；不代表联网或系统代理已验证。
