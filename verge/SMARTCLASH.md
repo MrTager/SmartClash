@@ -43,11 +43,14 @@ automatically; import them on the Profiles page.
   reachable, failover relaxes to the best reachable (HTTPS-verified) candidate
   rather than staying on a dead route. Runtime generation and source
   configuration are checked before applying a measured candidate.
-- Select up to 64 additional cached profiles to aggregate inline nodes. Node
-  identities exclude display names; name collisions get fingerprint suffixes.
-  Additional profile updates rebuild the active aggregate. Provider-only sources
-  do not support isolated optimization or local aggregate export. Cross-profile
-  references to source strategy groups must be replaced with explicit nodes.
+- All cached remote and local profiles are aggregated automatically into the
+  `ALL-SUBSCRIPTIONS` selector, including inline nodes and proxy providers.
+  The selected profile supplies the base configuration and rules; selecting it
+  does not exclude other profiles. Node identities exclude display names; name
+  collisions get fingerprint suffixes. New subscriptions and profile updates
+  rebuild the aggregate. Provider-only sources do not support isolated
+  optimization or local aggregate export. Cross-profile references to source
+  strategy groups must be replaced with explicit nodes.
 - Explicit entry/exit combinations support an unbounded number of TCP chains,
   bounded in practice by runtime configuration size. Optional automatic
   exploration adds up to 48 bounded two-hop candidates. It does not
